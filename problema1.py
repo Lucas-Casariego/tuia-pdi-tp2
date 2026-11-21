@@ -21,6 +21,9 @@ K_CLAUSURA = 25
 K_APERTURA = 61
 AREA_MIN = 20000        # Umbral de área
 
+# Rectangularidad: un círculo da 0.785 y un cuadrado da 1
+RECT_TH = 0.85
+
 
 def cargar_imagen(ruta):
     img = cv2.imread(str(ruta))
@@ -46,6 +49,12 @@ def rellenar_huecos(img):
     mascara = np.zeros((h + 2, w + 2), np.uint8)
     cv2.floodFill(inundada, mascara, (0, 0), 255)
     return img | cv2.bitwise_not(inundada)
+
+
+def factor_forma(contorno):
+    area = cv2.contourArea(contorno)
+    perimetro = cv2.arcLength(contorno, True)
+    return 4 * np.pi * area / perimetro**2
 
 
 def estimar_fondo(gris):
@@ -79,11 +88,16 @@ def describir_objetos(mascara):
         recorte = (etiquetas[y:y + h, x:x + w] == i).astype(np.uint8)
         contornos, _ = cv2.findContours(recorte, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE, offset=(int(x), int(y)))
         contorno = max(contornos, key=cv2.contourArea)
+        (_, _), (ancho_r, alto_r), _ = cv2.minAreaRect(contorno)
+        rect = cv2.contourArea(contorno) / (ancho_r * alto_r)
         objetos.append({
             "caja": (x, y, w, h),
             "area": int(area),
             "centro": centroides[i],
             "contorno": contorno,
+            "rho": factor_forma(contorno),
+            "rect": rect,
+            "clase": "dado" if rect > RECT_TH else "moneda",
         })
     return n - 1, etiquetas, objetos
 
@@ -168,11 +182,34 @@ def main():
         ax.axis("off")
     guardar_figura(fig, "p1_04_mascara.png")
 
-    # --- Componentes ---
+    # --- Componentes y descriptores ---
     n, etiquetas, objetos = describir_objetos(etapas["apertura"])
     print("\n[3] Componentes conectadas")
     print(f"  {n} componentes en la máscara; {len(objetos)} con área >= {AREA_MIN} px que no tocan el borde")
     guardar_figura(mostrar_componentes(etiquetas, n, objetos), "p1_05_componentes.png")
+
+    print(f"\n[4] Moneda o dado (dado si la rectangularidad R > {RECT_TH})")
+    print("   N°   centro (x, y)      área      rho      R     clase")
+    for num, obj in enumerate(objetos, start=1):
+        cx, cy = obj["centro"]
+        print(f"  {num:3d}   ({cx:6.0f}, {cy:6.0f})  {obj['area']:7d}   {obj['rho']:.3f}   {obj['rect']:.3f}   {obj['clase']}")
+    monedas = [obj for obj in objetos if obj["clase"] == "moneda"]
+    dados = [obj for obj in objetos if obj["clase"] == "dado"]
+    print(f"  Monedas: {len(monedas)}  |  Dados: {len(dados)}")
+
+    colores = {"moneda": (0, 255, 255), "dado": (255, 0, 255)}
+    salida = img_rgb.copy()
+    for obj in objetos:
+        cv2.drawContours(salida, [obj["contorno"]], -1, colores[obj["clase"]], 12)
+    fig, ax = plt.subplots(figsize=(10, 7))
+    ax.imshow(salida)
+    for obj in objetos:
+        cx, cy = obj["centro"]
+        ax.text(cx, cy, f"ρ={obj['rho']:.2f}\nR={obj['rect']:.2f}", fontsize=7, ha="center", va="center",
+                bbox={"facecolor": "white", "alpha": 0.8, "pad": 1})
+    ax.set_title(f"Monedas en celeste ({len(monedas)}) y dados en violeta ({len(dados)})")
+    ax.axis("off")
+    guardar_figura(fig, "p1_06_objetos.png")
 
     plt.show()
 
