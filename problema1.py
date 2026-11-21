@@ -10,6 +10,11 @@ DATA_DIR = Path(__file__).parent / "data"
 OUTPUT_DIR = Path(__file__).parent / "outputs"
 IMG_PATH = DATA_DIR / "monedas.jpg"
 
+# Fondo: mediana grande sobre la imagen achicada 8 veces
+FONDO_ESCALA = 8
+FONDO_KSIZE = 101
+CLARO_TH = 40           # Umbral para gris - fondo
+
 CANNY_T1 = 20
 CANNY_T2 = 60
 K_CLAUSURA = 25
@@ -43,11 +48,22 @@ def rellenar_huecos(img):
     return img | cv2.bitwise_not(inundada)
 
 
-def segmentar_objetos(gris_suav):
+def estimar_fondo(gris):
+    h, w = gris.shape
+    chica = cv2.resize(gris, (w // FONDO_ESCALA, h // FONDO_ESCALA), interpolation=cv2.INTER_AREA)
+    fondo = cv2.medianBlur(chica, FONDO_KSIZE)
+    return cv2.resize(fondo, (w, h), interpolation=cv2.INTER_LINEAR)
+
+
+def segmentar_objetos(gris_suav, mascara_claros):
     etapas = {}
     etapas["canny"] = cv2.Canny(gris_suav, CANNY_T1, CANNY_T2)
     etapas["bordes_cerrados"] = cv2.morphologyEx(etapas["canny"], cv2.MORPH_CLOSE, elipse(K_CLAUSURA))
-    etapas["rellena"] = rellenar_huecos(etapas["bordes_cerrados"])
+
+    # Canny no cierra bien los objetos de la zona clara, así que sumo la máscara de claros
+    union = cv2.bitwise_or(etapas["bordes_cerrados"], mascara_claros)
+    etapas["union"] = cv2.morphologyEx(union, cv2.MORPH_CLOSE, elipse(K_CLAUSURA))
+    etapas["rellena"] = rellenar_huecos(etapas["union"])
     etapas["apertura"] = cv2.morphologyEx(etapas["rellena"], cv2.MORPH_OPEN, elipse(K_APERTURA))
     return etapas
 
@@ -105,9 +121,30 @@ def main():
         ax.axis("off")
     guardar_figura(fig, "p1_01_original.png")
 
+    # --- Compensación del fondo ---
+    fondo = estimar_fondo(gris_suav)
+    claros = cv2.subtract(gris_suav, fondo)
+    _, mascara_claros = cv2.threshold(claros, CLARO_TH, 255, cv2.THRESH_BINARY)
+    print("\n[1] Fondo")
+    print(f"  Intensidad del fondo estimado: {fondo.min()} a {fondo.max()} "
+          f"(columna izquierda {int(np.median(fondo[:, 0]))}, derecha {int(np.median(fondo[:, -1]))})")
+    print(f"  Píxeles más claros que el fondo en más de {CLARO_TH}: {np.count_nonzero(mascara_claros)}")
+
+    fig, axs = plt.subplots(1, 3, figsize=(18, 5), sharex=True, sharey=True)
+    im = axs[0].imshow(fondo, cmap="gray", vmin=0, vmax=255)
+    fig.colorbar(im, ax=axs[0], fraction=0.035)
+    axs[0].set_title(f"Fondo estimado (mediana {FONDO_KSIZE} sobre la imagen a 1/{FONDO_ESCALA})")
+    axs[1].imshow(claros, cmap="gray")
+    axs[1].set_title("Gris - fondo (solo lo más claro)")
+    axs[2].imshow(mascara_claros, cmap="gray")
+    axs[2].set_title(f"Gris - fondo > {CLARO_TH}")
+    for ax in axs:
+        ax.axis("off")
+    guardar_figura(fig, "p1_02_fondo.png")
+
     # --- Bordes y máscara ---
-    etapas = segmentar_objetos(gris_suav)
-    print("\n[1] Bordes y máscara")
+    etapas = segmentar_objetos(gris_suav, mascara_claros)
+    print("\n[2] Bordes y máscara")
     print(f"  Canny con umbrales {CANNY_T1} y {CANNY_T2}; clausura con elipse de {K_CLAUSURA} px")
     print(f"  Relleno de huecos y apertura con elipse de {K_APERTURA} px")
 
@@ -118,22 +155,24 @@ def main():
     axs[1].set_title(f"Clausura con elipse {K_CLAUSURA}")
     for ax in axs:
         ax.axis("off")
-    guardar_figura(fig, "p1_02_bordes.png")
+    guardar_figura(fig, "p1_03_bordes.png")
 
-    fig, axs = plt.subplots(1, 2, figsize=(15, 5.5), sharex=True, sharey=True)
-    axs[0].imshow(etapas["rellena"], cmap="gray")
-    axs[0].set_title("Relleno de huecos")
-    axs[1].imshow(etapas["apertura"], cmap="gray")
-    axs[1].set_title(f"Apertura con elipse {K_APERTURA}")
+    fig, axs = plt.subplots(1, 3, figsize=(18, 5), sharex=True, sharey=True)
+    axs[0].imshow(etapas["union"], cmap="gray")
+    axs[0].set_title("Bordes cerrados OR claros, y clausura")
+    axs[1].imshow(etapas["rellena"], cmap="gray")
+    axs[1].set_title("Relleno de huecos")
+    axs[2].imshow(etapas["apertura"], cmap="gray")
+    axs[2].set_title(f"Apertura con elipse {K_APERTURA}")
     for ax in axs:
         ax.axis("off")
-    guardar_figura(fig, "p1_03_mascara.png")
+    guardar_figura(fig, "p1_04_mascara.png")
 
     # --- Componentes ---
     n, etiquetas, objetos = describir_objetos(etapas["apertura"])
-    print("\n[2] Componentes conectadas")
+    print("\n[3] Componentes conectadas")
     print(f"  {n} componentes en la máscara; {len(objetos)} con área >= {AREA_MIN} px que no tocan el borde")
-    guardar_figura(mostrar_componentes(etiquetas, n, objetos), "p1_04_componentes.png")
+    guardar_figura(mostrar_componentes(etiquetas, n, objetos), "p1_05_componentes.png")
 
     plt.show()
 
