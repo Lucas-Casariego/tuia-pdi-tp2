@@ -10,6 +10,9 @@ DATA_DIR = Path(__file__).parent / "data"
 OUTPUT_DIR = Path(__file__).parent / "outputs"
 IMG_PATH = DATA_DIR / "monedas.jpg"
 
+CANNY_T1 = 50
+CANNY_T2 = 150
+K_CLAUSURA = 25
 K_APERTURA = 61
 AREA_MIN = 20000        # Umbral de área
 
@@ -40,6 +43,50 @@ def rellenar_huecos(img):
     return img | cv2.bitwise_not(inundada)
 
 
+def segmentar_objetos(gris_suav):
+    etapas = {}
+    etapas["canny"] = cv2.Canny(gris_suav, CANNY_T1, CANNY_T2)
+    etapas["bordes_cerrados"] = cv2.morphologyEx(etapas["canny"], cv2.MORPH_CLOSE, elipse(K_CLAUSURA))
+    etapas["rellena"] = rellenar_huecos(etapas["bordes_cerrados"])
+    etapas["apertura"] = cv2.morphologyEx(etapas["rellena"], cv2.MORPH_OPEN, elipse(K_APERTURA))
+    return etapas
+
+
+def describir_objetos(mascara):
+    n, etiquetas, stats, centroides = cv2.connectedComponentsWithStats(mascara, connectivity=8)
+    H, W = mascara.shape
+    objetos = []
+    for i in range(1, n):
+        x, y, w, h, area = stats[i]
+        if area < AREA_MIN or x == 0 or y == 0 or x + w == W or y + h == H:
+            continue
+        recorte = (etiquetas[y:y + h, x:x + w] == i).astype(np.uint8)
+        contornos, _ = cv2.findContours(recorte, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE, offset=(int(x), int(y)))
+        contorno = max(contornos, key=cv2.contourArea)
+        objetos.append({
+            "caja": (x, y, w, h),
+            "area": int(area),
+            "centro": centroides[i],
+            "contorno": contorno,
+        })
+    return n - 1, etiquetas, objetos
+
+
+def mostrar_componentes(etiquetas, n, objetos):
+    etiquetas_norm = np.uint8(255 / n * etiquetas)
+    color = cv2.cvtColor(cv2.applyColorMap(etiquetas_norm, cv2.COLORMAP_JET), cv2.COLOR_BGR2RGB)
+    color[etiquetas == 0] = 0
+    fig, ax = plt.subplots(figsize=(10, 7))
+    ax.imshow(color)
+    for num, obj in enumerate(objetos, start=1):
+        x, y, w, h = obj["caja"]
+        ax.add_patch(plt.Rectangle((x, y), w, h, fill=False, edgecolor="white", linewidth=1))
+        ax.text(x, y - 30, str(num), color="white", fontsize=9)
+    ax.set_title(f"Componentes conectadas: {n} en la máscara, {len(objetos)} objetos tras filtrar por área y borde")
+    ax.axis("off")
+    return fig
+
+
 def main():
     OUTPUT_DIR.mkdir(exist_ok=True)
     img = cargar_imagen(IMG_PATH)
@@ -58,47 +105,35 @@ def main():
         ax.axis("off")
     guardar_figura(fig, "p1_01_original.png")
 
-    # --- Umbralado con Otsu ---
-    umbral, binaria = cv2.threshold(gris_suav, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    rellena = rellenar_huecos(binaria)
-    apertura = cv2.morphologyEx(rellena, cv2.MORPH_OPEN, elipse(K_APERTURA))
-    print("\n[1] Umbralado")
-    print(f"  Umbral de Otsu: {umbral:.0f}")
+    # --- Bordes y máscara ---
+    etapas = segmentar_objetos(gris_suav)
+    print("\n[1] Bordes y máscara")
+    print(f"  Canny con umbrales {CANNY_T1} y {CANNY_T2}; clausura con elipse de {K_CLAUSURA} px")
     print(f"  Relleno de huecos y apertura con elipse de {K_APERTURA} px")
 
-    fig, axs = plt.subplots(1, 3, figsize=(18, 5), sharex=True, sharey=True)
-    axs[0].imshow(binaria, cmap="gray")
-    axs[0].set_title(f"Otsu (umbral {umbral:.0f})")
-    axs[1].imshow(rellena, cmap="gray")
-    axs[1].set_title("Relleno de huecos")
-    axs[2].imshow(apertura, cmap="gray")
-    axs[2].set_title(f"Apertura con elipse {K_APERTURA}")
+    fig, axs = plt.subplots(1, 2, figsize=(15, 5.5), sharex=True, sharey=True)
+    axs[0].imshow(etapas["canny"], cmap="gray")
+    axs[0].set_title(f"Canny ({CANNY_T1}, {CANNY_T2})")
+    axs[1].imshow(etapas["bordes_cerrados"], cmap="gray")
+    axs[1].set_title(f"Clausura con elipse {K_CLAUSURA}")
     for ax in axs:
         ax.axis("off")
-    guardar_figura(fig, "p1_02_mascara.png")
+    guardar_figura(fig, "p1_02_bordes.png")
+
+    fig, axs = plt.subplots(1, 2, figsize=(15, 5.5), sharex=True, sharey=True)
+    axs[0].imshow(etapas["rellena"], cmap="gray")
+    axs[0].set_title("Relleno de huecos")
+    axs[1].imshow(etapas["apertura"], cmap="gray")
+    axs[1].set_title(f"Apertura con elipse {K_APERTURA}")
+    for ax in axs:
+        ax.axis("off")
+    guardar_figura(fig, "p1_03_mascara.png")
 
     # --- Componentes ---
-    n, etiquetas, stats, _ = cv2.connectedComponentsWithStats(apertura, connectivity=8)
-    objetos = []
-    for i in range(1, n):
-        x, y, w, h, area = stats[i]
-        if area < AREA_MIN or x == 0 or y == 0 or x + w == W or y + h == H:
-            continue
-        objetos.append((x, y, w, h))
+    n, etiquetas, objetos = describir_objetos(etapas["apertura"])
     print("\n[2] Componentes conectadas")
-    print(f"  {n - 1} componentes en la máscara; {len(objetos)} con área >= {AREA_MIN} px que no tocan el borde")
-
-    etiquetas_norm = np.uint8(255 / (n - 1) * etiquetas)
-    color = cv2.cvtColor(cv2.applyColorMap(etiquetas_norm, cv2.COLORMAP_JET), cv2.COLOR_BGR2RGB)
-    color[etiquetas == 0] = 0
-    fig, ax = plt.subplots(figsize=(10, 7))
-    ax.imshow(color)
-    for num, (x, y, w, h) in enumerate(objetos, start=1):
-        ax.add_patch(plt.Rectangle((x, y), w, h, fill=False, edgecolor="white", linewidth=1))
-        ax.text(x, y - 30, str(num), color="white", fontsize=9)
-    ax.set_title(f"Componentes conectadas: {n - 1} en la máscara, {len(objetos)} objetos")
-    ax.axis("off")
-    guardar_figura(fig, "p1_03_componentes.png")
+    print(f"  {n} componentes en la máscara; {len(objetos)} con área >= {AREA_MIN} px que no tocan el borde")
+    guardar_figura(mostrar_componentes(etiquetas, n, objetos), "p1_04_componentes.png")
 
     plt.show()
 
