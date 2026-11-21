@@ -10,8 +10,8 @@ DATA_DIR = Path(__file__).parent / "data"
 OUTPUT_DIR = Path(__file__).parent / "outputs"
 IMG_PATH = DATA_DIR / "monedas.jpg"
 
-CANNY_T1 = 50
-CANNY_T2 = 150
+CANNY_T1 = 20
+CANNY_T2 = 60
 K_CLAUSURA = 25
 K_APERTURA = 61
 AREA_MIN = 20000        # Umbral de área
