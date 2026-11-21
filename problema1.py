@@ -24,6 +24,15 @@ AREA_MIN = 20000        # Umbral de área
 # Rectangularidad: un círculo da 0.785 y un cuadrado da 1
 RECT_TH = 0.85
 
+# Umbrales de área entre los tres tipos de moneda
+AREA_10C_MAX = 75000
+AREA_1P_MAX = 98000
+COLORES_TIPO = {
+    "10 centavos": (42, 120, 214),
+    "1 peso": (235, 104, 52),
+    "50 centavos": (27, 175, 122),
+}
+
 
 def cargar_imagen(ruta):
     img = cv2.imread(str(ruta))
@@ -91,6 +100,7 @@ def describir_objetos(mascara):
         (_, _), (ancho_r, alto_r), _ = cv2.minAreaRect(contorno)
         rect = cv2.contourArea(contorno) / (ancho_r * alto_r)
         objetos.append({
+            "num": len(objetos) + 1,
             "caja": (x, y, w, h),
             "area": int(area),
             "centro": centroides[i],
@@ -108,12 +118,47 @@ def mostrar_componentes(etiquetas, n, objetos):
     color[etiquetas == 0] = 0
     fig, ax = plt.subplots(figsize=(10, 7))
     ax.imshow(color)
-    for num, obj in enumerate(objetos, start=1):
+    for obj in objetos:
         x, y, w, h = obj["caja"]
         ax.add_patch(plt.Rectangle((x, y), w, h, fill=False, edgecolor="white", linewidth=1))
-        ax.text(x, y - 30, str(num), color="white", fontsize=9)
+        ax.text(x, y - 30, str(obj["num"]), color="white", fontsize=9)
     ax.set_title(f"Componentes conectadas: {n} en la máscara, {len(objetos)} objetos tras filtrar por área y borde")
     ax.axis("off")
+    return fig
+
+
+def tipo_de_moneda(area):
+    if area < AREA_10C_MAX:
+        return "10 centavos"
+    if area < AREA_1P_MAX:
+        return "1 peso"
+    return "50 centavos"
+
+
+def color_mpl(tipo):
+    return np.array(COLORES_TIPO[tipo]) / 255
+
+
+def graficar_areas(monedas):
+    ordenadas = sorted(monedas, key=lambda obj: obj["area"])
+    fig, ax = plt.subplots(figsize=(10, 5))
+    for tipo in COLORES_TIPO:
+        pos = [i for i, obj in enumerate(ordenadas) if obj["tipo"] == tipo]
+        if not pos:
+            continue
+        alturas = [ordenadas[i]["area"] for i in pos]
+        ax.bar(pos, alturas, width=0.7, color=color_mpl(tipo), label=f"{tipo} ({len(pos)})")
+        ax.text(np.mean(pos), max(alturas) + 2500, tipo, ha="center", fontsize=9)
+    for umbral in (AREA_10C_MAX, AREA_1P_MAX):
+        ax.axhline(umbral, color="0.3", linestyle="--", linewidth=1)
+        ax.text(-0.4, umbral + 1500, f"umbral {umbral} px", color="0.3", fontsize=8)
+    ax.set_xticks(range(len(ordenadas)), [str(obj["num"]) for obj in ordenadas])
+    ax.set_xlabel("Número de objeto (monedas ordenadas por área)")
+    ax.set_ylabel("Área [px]")
+    ax.set_ylim(0, 1.3 * ordenadas[-1]["area"])
+    ax.grid(axis="y", alpha=0.3)
+    ax.legend(loc="upper left", ncol=3)
+    ax.set_title("Área de cada moneda y umbrales entre tipos")
     return fig
 
 
@@ -190,9 +235,9 @@ def main():
 
     print(f"\n[4] Moneda o dado (dado si la rectangularidad R > {RECT_TH})")
     print("   N°   centro (x, y)      área      rho      R     clase")
-    for num, obj in enumerate(objetos, start=1):
+    for obj in objetos:
         cx, cy = obj["centro"]
-        print(f"  {num:3d}   ({cx:6.0f}, {cy:6.0f})  {obj['area']:7d}   {obj['rho']:.3f}   {obj['rect']:.3f}   {obj['clase']}")
+        print(f"  {obj['num']:3d}   ({cx:6.0f}, {cy:6.0f})  {obj['area']:7d}   {obj['rho']:.3f}   {obj['rect']:.3f}   {obj['clase']}")
     monedas = [obj for obj in objetos if obj["clase"] == "moneda"]
     dados = [obj for obj in objetos if obj["clase"] == "dado"]
     print(f"  Monedas: {len(monedas)}  |  Dados: {len(dados)}")
@@ -210,6 +255,30 @@ def main():
     ax.set_title(f"Monedas en celeste ({len(monedas)}) y dados en violeta ({len(dados)})")
     ax.axis("off")
     guardar_figura(fig, "p1_06_objetos.png")
+
+    # --- Tipo de moneda ---
+    for obj in monedas:
+        obj["tipo"] = tipo_de_moneda(obj["area"])
+    print(f"\n[5] Tipo de moneda por área: 10 centavos < {AREA_10C_MAX} px <= 1 peso < {AREA_1P_MAX} px <= 50 centavos")
+    for tipo in COLORES_TIPO:
+        areas = [obj["area"] for obj in monedas if obj["tipo"] == tipo]
+        rango = f"  (áreas de {min(areas)} a {max(areas)} px)" if areas else ""
+        print(f"  {tipo:12s} {len(areas):2d}{rango}")
+    print(f"  Total: {len(monedas)} monedas")
+    guardar_figura(graficar_areas(monedas), "p1_07_areas_monedas.png")
+
+    salida = img_rgb.copy()
+    for obj in monedas:
+        cv2.drawContours(salida, [obj["contorno"]], -1, COLORES_TIPO[obj["tipo"]], 15)
+    fig, ax = plt.subplots(figsize=(10, 7))
+    ax.imshow(salida)
+    for tipo in COLORES_TIPO:
+        cantidad = sum(obj["tipo"] == tipo for obj in monedas)
+        ax.plot([], [], color=color_mpl(tipo), linewidth=4, label=f"{tipo}: {cantidad}")
+    ax.legend(loc="lower left")
+    ax.set_title(f"Monedas clasificadas por tipo ({len(monedas)} en total)")
+    ax.axis("off")
+    guardar_figura(fig, "p1_08_monedas.png")
 
     plt.show()
 
