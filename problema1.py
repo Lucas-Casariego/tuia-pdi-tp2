@@ -33,6 +33,9 @@ COLORES_TIPO = {
     "50 centavos": (27, 175, 122),
 }
 
+# Puntos de los dados. Los de las caras laterales salen ovalados y no pasan RHO_TH
+RHO_TH = 0.8
+
 
 def cargar_imagen(ruta):
     img = cv2.imread(str(ruta))
@@ -170,28 +173,41 @@ def contar_puntos(gris_suav, dado):
     cara = cv2.copyMakeBorder(cara, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
     huecos = cv2.bitwise_and(rellenar_huecos(cara), cv2.bitwise_not(cara))
 
-    # Cada hueco de la cara blanca es un punto
-    n, _ = cv2.connectedComponents(huecos, connectivity=8)
+    n, etiquetas, stats, _ = cv2.connectedComponentsWithStats(huecos, connectivity=8)
+    candidatos = []
+    for i in range(1, n):
+        area = stats[i, cv2.CC_STAT_AREA]
+        contornos, _ = cv2.findContours((etiquetas == i).astype(np.uint8), cv2.RETR_EXTERNAL,
+                                        cv2.CHAIN_APPROX_NONE, offset=(-1, -1))
+        rho = factor_forma(contornos[0])
+        candidatos.append({"area": int(area), "rho": rho, "contorno": contornos[0], "contado": rho > RHO_TH})
     return {
         "umbral": umbral,
         "cara": cara[1:-1, 1:-1],
         "huecos": huecos[1:-1, 1:-1],
-        "valor": n - 1,
+        "candidatos": candidatos,
+        "valor": sum(c["contado"] for c in candidatos),
     }
 
 
 def graficar_dados(img_rgb, dados):
-    fig, axs = plt.subplots(len(dados), 3, figsize=(11, 4 * len(dados)), squeeze=False)
+    fig, axs = plt.subplots(len(dados), 4, figsize=(14, 4 * len(dados)), squeeze=False)
     for fila, dado in zip(axs, dados):
         x, y, w, h = dado["caja"]
         recorte = img_rgb[y:y + h, x:x + w]
         analisis = dado["analisis"]
+        marcados = recorte.copy()
+        for c in analisis["candidatos"]:
+            color = (0, 200, 0) if c["contado"] else (255, 0, 255)
+            cv2.drawContours(marcados, [c["contorno"]], -1, color, 4)
         fila[0].imshow(recorte)
         fila[0].set_title(f"Dado {dado['num']}")
         fila[1].imshow(analisis["cara"], cmap="gray")
         fila[1].set_title(f"Otsu (umbral {analisis['umbral']:.0f})")
         fila[2].imshow(analisis["huecos"], cmap="gray")
-        fila[2].set_title(f"Huecos de la cara blanca: valor {analisis['valor']}")
+        fila[2].set_title("Huecos de la cara blanca")
+        fila[3].imshow(marcados)
+        fila[3].set_title(f"Valor {analisis['valor']}: verde = contados,\nmagenta = descartados (ρ ≤ {RHO_TH})", fontsize=10)
         for ax in fila:
             ax.axis("off")
     return fig
@@ -316,11 +332,14 @@ def main():
     guardar_figura(fig, "p1_08_monedas.png")
 
     # --- Valor de los dados ---
-    print("\n[6] Dados: puntos = huecos de la cara blanca")
+    print(f"\n[6] Dados: puntos = huecos de la cara con rho > {RHO_TH}")
     for dado in dados:
         dado["analisis"] = contar_puntos(gris_suav, dado)
         analisis = dado["analisis"]
         print(f"  Dado {dado['num']}: umbral de Otsu {analisis['umbral']:.0f}")
+        for c in analisis["candidatos"]:
+            estado = "punto" if c["contado"] else "descartado"
+            print(f"    hueco de {c['area']:5d} px, rho = {c['rho']:.3f} -> {estado}")
         print(f"    Valor de la cara superior: {analisis['valor']}")
     print(f"  Cantidad de dados: {len(dados)}")
     guardar_figura(graficar_dados(img_rgb, dados), "p1_09_dados.png")
