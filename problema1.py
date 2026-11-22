@@ -162,6 +162,41 @@ def graficar_areas(monedas):
     return fig
 
 
+def contar_puntos(gris_suav, dado):
+    x, y, w, h = dado["caja"]
+    recorte = gris_suav[y:y + h, x:x + w]
+    umbral, cara = cv2.threshold(recorte, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    # Agrego un borde negro para que el floodFill arranque desde el fondo
+    cara = cv2.copyMakeBorder(cara, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+    huecos = cv2.bitwise_and(rellenar_huecos(cara), cv2.bitwise_not(cara))
+
+    # Cada hueco de la cara blanca es un punto
+    n, _ = cv2.connectedComponents(huecos, connectivity=8)
+    return {
+        "umbral": umbral,
+        "cara": cara[1:-1, 1:-1],
+        "huecos": huecos[1:-1, 1:-1],
+        "valor": n - 1,
+    }
+
+
+def graficar_dados(img_rgb, dados):
+    fig, axs = plt.subplots(len(dados), 3, figsize=(11, 4 * len(dados)), squeeze=False)
+    for fila, dado in zip(axs, dados):
+        x, y, w, h = dado["caja"]
+        recorte = img_rgb[y:y + h, x:x + w]
+        analisis = dado["analisis"]
+        fila[0].imshow(recorte)
+        fila[0].set_title(f"Dado {dado['num']}")
+        fila[1].imshow(analisis["cara"], cmap="gray")
+        fila[1].set_title(f"Otsu (umbral {analisis['umbral']:.0f})")
+        fila[2].imshow(analisis["huecos"], cmap="gray")
+        fila[2].set_title(f"Huecos de la cara blanca: valor {analisis['valor']}")
+        for ax in fila:
+            ax.axis("off")
+    return fig
+
+
 def main():
     OUTPUT_DIR.mkdir(exist_ok=True)
     img = cargar_imagen(IMG_PATH)
@@ -279,6 +314,16 @@ def main():
     ax.set_title(f"Monedas clasificadas por tipo ({len(monedas)} en total)")
     ax.axis("off")
     guardar_figura(fig, "p1_08_monedas.png")
+
+    # --- Valor de los dados ---
+    print("\n[6] Dados: puntos = huecos de la cara blanca")
+    for dado in dados:
+        dado["analisis"] = contar_puntos(gris_suav, dado)
+        analisis = dado["analisis"]
+        print(f"  Dado {dado['num']}: umbral de Otsu {analisis['umbral']:.0f}")
+        print(f"    Valor de la cara superior: {analisis['valor']}")
+    print(f"  Cantidad de dados: {len(dados)}")
+    guardar_figura(graficar_dados(img_rgb, dados), "p1_09_dados.png")
 
     plt.show()
 
