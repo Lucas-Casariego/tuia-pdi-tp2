@@ -143,6 +143,13 @@ def color_mpl(tipo):
     return np.array(COLORES_TIPO[tipo]) / 255
 
 
+def dibujar_monedas(img_rgb, monedas):
+    salida = img_rgb.copy()
+    for obj in monedas:
+        cv2.drawContours(salida, [obj["contorno"]], -1, COLORES_TIPO[obj["tipo"]], 15)
+    return salida
+
+
 def graficar_areas(monedas):
     ordenadas = sorted(monedas, key=lambda obj: obj["area"])
     fig, ax = plt.subplots(figsize=(10, 5))
@@ -322,13 +329,10 @@ def main():
     print(f"  Total: {len(monedas)} monedas")
     guardar_figura(graficar_areas(monedas), "p1_07_areas_monedas.png")
 
-    salida = img_rgb.copy()
-    for obj in monedas:
-        cv2.drawContours(salida, [obj["contorno"]], -1, COLORES_TIPO[obj["tipo"]], 15)
+    cantidades = {tipo: sum(obj["tipo"] == tipo for obj in monedas) for tipo in COLORES_TIPO}
     fig, ax = plt.subplots(figsize=(10, 7))
-    ax.imshow(salida)
-    for tipo in COLORES_TIPO:
-        cantidad = sum(obj["tipo"] == tipo for obj in monedas)
+    ax.imshow(dibujar_monedas(img_rgb, monedas))
+    for tipo, cantidad in cantidades.items():
         ax.plot([], [], color=color_mpl(tipo), linewidth=4, label=f"{tipo}: {cantidad}")
     ax.legend(loc="lower left")
     ax.set_title(f"Monedas clasificadas por tipo ({len(monedas)} en total)")
@@ -348,6 +352,30 @@ def main():
         print(f"    Valor de la cara superior: {analisis['valor']}")
     print(f"  Cantidad de dados: {len(dados)}")
     guardar_figura(graficar_dados(img_rgb, dados), "p1_09_dados.png")
+
+    # --- Resultado final ---
+    resumen_monedas = ", ".join(f"{cantidad} de {tipo}" for tipo, cantidad in cantidades.items())
+    valores = [str(dado["analisis"]["valor"]) for dado in dados]
+    resumen_dados = f"{len(dados)} dados, con valores {', '.join(valores)}"
+    print("\n[7] Resultado")
+    print(f"  Monedas: {resumen_monedas} ({len(monedas)} en total)")
+    print(f"  Dados: {resumen_dados}")
+
+    salida = dibujar_monedas(img_rgb, monedas)
+    for dado in dados:
+        cv2.drawContours(salida, [dado["contorno"]], -1, (255, 0, 255), 15)
+    fig, ax = plt.subplots(figsize=(12, 8.5))
+    ax.imshow(salida)
+    rotulos = {"10 centavos": "10 ctvs", "1 peso": "1 peso", "50 centavos": "50 ctvs"}
+    for obj in monedas:
+        ax.text(*obj["centro"], rotulos[obj["tipo"]], fontsize=9, ha="center", va="center",
+                bbox={"facecolor": "white", "alpha": 0.85, "pad": 2})
+    for dado in dados:
+        ax.text(*dado["centro"], f"Dado: {dado['analisis']['valor']}", fontsize=10, ha="center", va="center",
+                bbox={"facecolor": "white", "alpha": 0.85, "pad": 2})
+    ax.set_title(f"Monedas: {resumen_monedas} ({len(monedas)} en total)\n{resumen_dados}")
+    ax.axis("off")
+    guardar_figura(fig, "p1_10_resultado.png")
 
     plt.show()
 
