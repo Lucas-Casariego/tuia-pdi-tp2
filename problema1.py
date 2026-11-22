@@ -34,6 +34,7 @@ COLORES_TIPO = {
 }
 
 # Puntos de los dados. Los de las caras laterales salen ovalados y no pasan RHO_TH
+PUNTO_AREA_REL = 0.01   # Área mínima de un punto (1% del dado)
 RHO_TH = 0.8
 
 
@@ -177,6 +178,8 @@ def contar_puntos(gris_suav, dado):
     candidatos = []
     for i in range(1, n):
         area = stats[i, cv2.CC_STAT_AREA]
+        if area < PUNTO_AREA_REL * dado["area"]:
+            continue
         contornos, _ = cv2.findContours((etiquetas == i).astype(np.uint8), cv2.RETR_EXTERNAL,
                                         cv2.CHAIN_APPROX_NONE, offset=(-1, -1))
         rho = factor_forma(contornos[0])
@@ -185,6 +188,7 @@ def contar_puntos(gris_suav, dado):
         "umbral": umbral,
         "cara": cara[1:-1, 1:-1],
         "huecos": huecos[1:-1, 1:-1],
+        "ruido": n - 1 - len(candidatos),
         "candidatos": candidatos,
         "valor": sum(c["contado"] for c in candidatos),
     }
@@ -332,11 +336,12 @@ def main():
     guardar_figura(fig, "p1_08_monedas.png")
 
     # --- Valor de los dados ---
-    print(f"\n[6] Dados: puntos = huecos de la cara con rho > {RHO_TH}")
+    print(f"\n[6] Dados: puntos = huecos de la cara con área >= {PUNTO_AREA_REL:.0%} del dado y rho > {RHO_TH}")
     for dado in dados:
         dado["analisis"] = contar_puntos(gris_suav, dado)
         analisis = dado["analisis"]
-        print(f"  Dado {dado['num']}: umbral de Otsu {analisis['umbral']:.0f}")
+        print(f"  Dado {dado['num']}: umbral de Otsu {analisis['umbral']:.0f}, "
+              f"{analisis['ruido']} huecos chicos descartados como ruido")
         for c in analisis["candidatos"]:
             estado = "punto" if c["contado"] else "descartado"
             print(f"    hueco de {c['area']:5d} px, rho = {c['rho']:.3f} -> {estado}")
