@@ -70,11 +70,36 @@ def factor_forma(contorno):
     return 4 * np.pi * area / perimetro**2
 
 
+def graficar_original(img_rgb, gris_suav):
+    fig, axs = plt.subplots(1, 2, figsize=(15, 5.5), sharex=True, sharey=True)
+    axs[0].imshow(img_rgb)
+    axs[0].set_title("Original")
+    axs[1].imshow(gris_suav, cmap="gray")
+    axs[1].set_title("Escala de grises + GaussianBlur 9x9, σ = 2")
+    for ax in axs:
+        ax.axis("off")
+    return fig
+
+
 def estimar_fondo(gris):
     h, w = gris.shape
     chica = cv2.resize(gris, (w // FONDO_ESCALA, h // FONDO_ESCALA), interpolation=cv2.INTER_AREA)
     fondo = cv2.medianBlur(chica, FONDO_KSIZE)
     return cv2.resize(fondo, (w, h), interpolation=cv2.INTER_LINEAR)
+
+
+def graficar_fondo(fondo, claros, mascara_claros):
+    fig, axs = plt.subplots(1, 3, figsize=(18, 5), sharex=True, sharey=True)
+    im = axs[0].imshow(fondo, cmap="gray", vmin=0, vmax=255)
+    fig.colorbar(im, ax=axs[0], fraction=0.035)
+    axs[0].set_title(f"Fondo estimado (mediana {FONDO_KSIZE} sobre la imagen a 1/{FONDO_ESCALA})")
+    axs[1].imshow(claros, cmap="gray")
+    axs[1].set_title("Gris - fondo (solo lo más claro)")
+    axs[2].imshow(mascara_claros, cmap="gray")
+    axs[2].set_title(f"Gris - fondo > {CLARO_TH}")
+    for ax in axs:
+        ax.axis("off")
+    return fig
 
 
 def segmentar_objetos(gris_suav, mascara_claros):
@@ -90,6 +115,40 @@ def segmentar_objetos(gris_suav, mascara_claros):
     return etapas
 
 
+def graficar_bordes(etapas):
+    fig, axs = plt.subplots(1, 2, figsize=(15, 5.5), sharex=True, sharey=True)
+    axs[0].imshow(etapas["canny"], cmap="gray")
+    axs[0].set_title(f"Canny ({CANNY_T1}, {CANNY_T2})")
+    axs[1].imshow(etapas["bordes_cerrados"], cmap="gray")
+    axs[1].set_title(f"Clausura con elipse {K_CLAUSURA}")
+    for ax in axs:
+        ax.axis("off")
+    return fig
+
+
+def graficar_mascara(etapas):
+    fig, axs = plt.subplots(1, 3, figsize=(18, 5), sharex=True, sharey=True)
+    axs[0].imshow(etapas["union"], cmap="gray")
+    axs[0].set_title("Bordes cerrados OR claros, y clausura")
+    axs[1].imshow(etapas["rellena"], cmap="gray")
+    axs[1].set_title("Relleno de huecos")
+    axs[2].imshow(etapas["apertura"], cmap="gray")
+    axs[2].set_title(f"Apertura con elipse {K_APERTURA}")
+    for ax in axs:
+        ax.axis("off")
+    return fig
+
+
+def medir_objeto(etiquetas, i, caja):
+    x, y, w, h = caja
+    recorte = (etiquetas[y:y + h, x:x + w] == i).astype(np.uint8)
+    contornos, _ = cv2.findContours(recorte, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE, offset=(int(x), int(y)))
+    contorno = max(contornos, key=cv2.contourArea)
+    (_, _), (ancho_r, alto_r), _ = cv2.minAreaRect(contorno)
+    rect = cv2.contourArea(contorno) / (ancho_r * alto_r)
+    return contorno, factor_forma(contorno), rect
+
+
 def describir_objetos(mascara):
     n, etiquetas, stats, centroides = cv2.connectedComponentsWithStats(mascara, connectivity=8)
     H, W = mascara.shape
@@ -98,18 +157,14 @@ def describir_objetos(mascara):
         x, y, w, h, area = stats[i]
         if area < AREA_MIN or x == 0 or y == 0 or x + w == W or y + h == H:
             continue
-        recorte = (etiquetas[y:y + h, x:x + w] == i).astype(np.uint8)
-        contornos, _ = cv2.findContours(recorte, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE, offset=(int(x), int(y)))
-        contorno = max(contornos, key=cv2.contourArea)
-        (_, _), (ancho_r, alto_r), _ = cv2.minAreaRect(contorno)
-        rect = cv2.contourArea(contorno) / (ancho_r * alto_r)
+        contorno, rho, rect = medir_objeto(etiquetas, i, (x, y, w, h))
         objetos.append({
             "num": len(objetos) + 1,
             "caja": (x, y, w, h),
             "area": int(area),
             "centro": centroides[i],
             "contorno": contorno,
-            "rho": factor_forma(contorno),
+            "rho": rho,
             "rect": rect,
             "clase": "dado" if rect > RECT_TH else "moneda",
         })
@@ -131,6 +186,22 @@ def mostrar_componentes(etiquetas, n, objetos):
     return fig
 
 
+def graficar_objetos(img_rgb, monedas, dados):
+    salida = img_rgb.copy()
+    for obj in monedas:
+        cv2.drawContours(salida, [obj["contorno"]], -1, (0, 255, 255), 12)
+    for obj in dados:
+        cv2.drawContours(salida, [obj["contorno"]], -1, (255, 0, 255), 12)
+    fig, ax = plt.subplots(figsize=(10, 7))
+    ax.imshow(salida)
+    for obj in monedas + dados:
+        ax.text(*obj["centro"], f"ρ={obj['rho']:.2f}\nR={obj['rect']:.2f}", fontsize=7, ha="center", va="center",
+                bbox={"facecolor": "white", "alpha": 0.8, "pad": 1})
+    ax.set_title(f"Monedas en celeste ({len(monedas)}) y dados en magenta ({len(dados)})")
+    ax.axis("off")
+    return fig
+
+
 def tipo_de_moneda(area):
     if area < AREA_10C_MAX:
         return "10 centavos"
@@ -148,6 +219,17 @@ def dibujar_monedas(img_rgb, monedas):
     for obj in monedas:
         cv2.drawContours(salida, [obj["contorno"]], -1, COLORES_TIPO[obj["tipo"]], 15)
     return salida
+
+
+def graficar_monedas(img_rgb, monedas, cantidades):
+    fig, ax = plt.subplots(figsize=(10, 7))
+    ax.imshow(dibujar_monedas(img_rgb, monedas))
+    for tipo, cantidad in cantidades.items():
+        ax.plot([], [], color=color_mpl(tipo), linewidth=4, label=f"{tipo}: {cantidad}")
+    ax.legend(loc="lower left")
+    ax.set_title(f"Monedas clasificadas por tipo ({len(monedas)} en total)")
+    ax.axis("off")
+    return fig
 
 
 def graficar_areas(monedas):
@@ -173,29 +255,37 @@ def graficar_areas(monedas):
     return fig
 
 
-def contar_puntos(gris_suav, dado):
-    x, y, w, h = dado["caja"]
-    recorte = gris_suav[y:y + h, x:x + w]
+def huecos_de_la_cara(recorte):
     umbral, cara = cv2.threshold(recorte, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     # Agrego un borde negro para que el floodFill arranque desde el fondo
     cara = cv2.copyMakeBorder(cara, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
     huecos = cv2.bitwise_and(rellenar_huecos(cara), cv2.bitwise_not(cara))
+    return umbral, cara, huecos
 
+
+def filtrar_puntos(huecos, area_dado):
     n, etiquetas, stats, _ = cv2.connectedComponentsWithStats(huecos, connectivity=8)
     candidatos = []
     for i in range(1, n):
         area = stats[i, cv2.CC_STAT_AREA]
-        if area < PUNTO_AREA_REL * dado["area"]:
+        if area < PUNTO_AREA_REL * area_dado:
             continue
         contornos, _ = cv2.findContours((etiquetas == i).astype(np.uint8), cv2.RETR_EXTERNAL,
                                         cv2.CHAIN_APPROX_NONE, offset=(-1, -1))
         rho = factor_forma(contornos[0])
         candidatos.append({"area": int(area), "rho": rho, "contorno": contornos[0], "contado": rho > RHO_TH})
+    return candidatos, n - 1 - len(candidatos)
+
+
+def contar_puntos(gris_suav, dado):
+    x, y, w, h = dado["caja"]
+    umbral, cara, huecos = huecos_de_la_cara(gris_suav[y:y + h, x:x + w])
+    candidatos, ruido = filtrar_puntos(huecos, dado["area"])
     return {
         "umbral": umbral,
         "cara": cara[1:-1, 1:-1],
         "huecos": huecos[1:-1, 1:-1],
-        "ruido": n - 1 - len(candidatos),
+        "ruido": ruido,
         "candidatos": candidatos,
         "valor": sum(c["contado"] for c in candidatos),
     }
@@ -224,25 +314,35 @@ def graficar_dados(img_rgb, dados):
     return fig
 
 
-def main():
-    OUTPUT_DIR.mkdir(exist_ok=True)
-    img = cargar_imagen(IMG_PATH)
+def graficar_resultado(img_rgb, monedas, dados, titulo):
+    salida = dibujar_monedas(img_rgb, monedas)
+    for dado in dados:
+        cv2.drawContours(salida, [dado["contorno"]], -1, (255, 0, 255), 15)
+    fig, ax = plt.subplots(figsize=(12, 8.5))
+    ax.imshow(salida)
+    rotulos = {"10 centavos": "10 ctvs", "1 peso": "1 peso", "50 centavos": "50 ctvs"}
+    for obj in monedas:
+        ax.text(*obj["centro"], rotulos[obj["tipo"]], fontsize=9, ha="center", va="center",
+                bbox={"facecolor": "white", "alpha": 0.85, "pad": 2})
+    for dado in dados:
+        ax.text(*dado["centro"], f"Dado: {dado['analisis']['valor']}", fontsize=10, ha="center", va="center",
+                bbox={"facecolor": "white", "alpha": 0.85, "pad": 2})
+    ax.set_title(titulo)
+    ax.axis("off")
+    return fig
+
+
+def preprocesar(img):
     img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
     gris = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     gris_suav = cv2.GaussianBlur(gris, (9, 9), 2)
     H, W = gris.shape
     print(f"Imagen {IMG_PATH.name}: {W} x {H} px")
+    guardar_figura(graficar_original(img_rgb, gris_suav), "p1_01_original.png")
+    return img_rgb, gris_suav
 
-    fig, axs = plt.subplots(1, 2, figsize=(15, 5.5), sharex=True, sharey=True)
-    axs[0].imshow(img_rgb)
-    axs[0].set_title("Original")
-    axs[1].imshow(gris_suav, cmap="gray")
-    axs[1].set_title("Escala de grises + GaussianBlur 9x9, sigma = 2")
-    for ax in axs:
-        ax.axis("off")
-    guardar_figura(fig, "p1_01_original.png")
 
-    # --- Compensación del fondo ---
+def compensar_fondo(gris_suav):
     fondo = estimar_fondo(gris_suav)
     claros = cv2.subtract(gris_suav, fondo)
     _, mascara_claros = cv2.threshold(claros, CLARO_TH, 255, cv2.THRESH_BINARY)
@@ -250,51 +350,29 @@ def main():
     print(f"  Intensidad del fondo estimado: {fondo.min()} a {fondo.max()} "
           f"(columna izquierda {int(np.median(fondo[:, 0]))}, derecha {int(np.median(fondo[:, -1]))})")
     print(f"  Píxeles más claros que el fondo en más de {CLARO_TH}: {np.count_nonzero(mascara_claros)}")
+    guardar_figura(graficar_fondo(fondo, claros, mascara_claros), "p1_02_fondo.png")
+    return mascara_claros
 
-    fig, axs = plt.subplots(1, 3, figsize=(18, 5), sharex=True, sharey=True)
-    im = axs[0].imshow(fondo, cmap="gray", vmin=0, vmax=255)
-    fig.colorbar(im, ax=axs[0], fraction=0.035)
-    axs[0].set_title(f"Fondo estimado (mediana {FONDO_KSIZE} sobre la imagen a 1/{FONDO_ESCALA})")
-    axs[1].imshow(claros, cmap="gray")
-    axs[1].set_title("Gris - fondo (solo lo más claro)")
-    axs[2].imshow(mascara_claros, cmap="gray")
-    axs[2].set_title(f"Gris - fondo > {CLARO_TH}")
-    for ax in axs:
-        ax.axis("off")
-    guardar_figura(fig, "p1_02_fondo.png")
 
-    # --- Bordes y máscara ---
+def armar_mascara(gris_suav, mascara_claros):
     etapas = segmentar_objetos(gris_suav, mascara_claros)
     print("\n[2] Bordes y máscara")
     print(f"  Canny con umbrales {CANNY_T1} y {CANNY_T2}; clausura con elipse de {K_CLAUSURA} px")
     print(f"  Relleno de huecos y apertura con elipse de {K_APERTURA} px")
+    guardar_figura(graficar_bordes(etapas), "p1_03_bordes.png")
+    guardar_figura(graficar_mascara(etapas), "p1_04_mascara.png")
+    return etapas["apertura"]
 
-    fig, axs = plt.subplots(1, 2, figsize=(15, 5.5), sharex=True, sharey=True)
-    axs[0].imshow(etapas["canny"], cmap="gray")
-    axs[0].set_title(f"Canny ({CANNY_T1}, {CANNY_T2})")
-    axs[1].imshow(etapas["bordes_cerrados"], cmap="gray")
-    axs[1].set_title(f"Clausura con elipse {K_CLAUSURA}")
-    for ax in axs:
-        ax.axis("off")
-    guardar_figura(fig, "p1_03_bordes.png")
 
-    fig, axs = plt.subplots(1, 3, figsize=(18, 5), sharex=True, sharey=True)
-    axs[0].imshow(etapas["union"], cmap="gray")
-    axs[0].set_title("Bordes cerrados OR claros, y clausura")
-    axs[1].imshow(etapas["rellena"], cmap="gray")
-    axs[1].set_title("Relleno de huecos")
-    axs[2].imshow(etapas["apertura"], cmap="gray")
-    axs[2].set_title(f"Apertura con elipse {K_APERTURA}")
-    for ax in axs:
-        ax.axis("off")
-    guardar_figura(fig, "p1_04_mascara.png")
-
-    # --- Componentes y descriptores ---
-    n, etiquetas, objetos = describir_objetos(etapas["apertura"])
+def buscar_objetos(mascara):
+    n, etiquetas, objetos = describir_objetos(mascara)
     print("\n[3] Componentes conectadas")
     print(f"  {n} componentes en la máscara; {len(objetos)} con área >= {AREA_MIN} px que no tocan el borde")
     guardar_figura(mostrar_componentes(etiquetas, n, objetos), "p1_05_componentes.png")
+    return objetos
 
+
+def separar_monedas_y_dados(img_rgb, objetos):
     print(f"\n[4] Moneda o dado (dado si la rectangularidad R > {RECT_TH})")
     print("   N°   centro (x, y)      área      rho      R     clase")
     for obj in objetos:
@@ -303,22 +381,11 @@ def main():
     monedas = [obj for obj in objetos if obj["clase"] == "moneda"]
     dados = [obj for obj in objetos if obj["clase"] == "dado"]
     print(f"  Monedas: {len(monedas)}  |  Dados: {len(dados)}")
+    guardar_figura(graficar_objetos(img_rgb, monedas, dados), "p1_06_objetos.png")
+    return monedas, dados
 
-    colores = {"moneda": (0, 255, 255), "dado": (255, 0, 255)}
-    salida = img_rgb.copy()
-    for obj in objetos:
-        cv2.drawContours(salida, [obj["contorno"]], -1, colores[obj["clase"]], 12)
-    fig, ax = plt.subplots(figsize=(10, 7))
-    ax.imshow(salida)
-    for obj in objetos:
-        cx, cy = obj["centro"]
-        ax.text(cx, cy, f"ρ={obj['rho']:.2f}\nR={obj['rect']:.2f}", fontsize=7, ha="center", va="center",
-                bbox={"facecolor": "white", "alpha": 0.8, "pad": 1})
-    ax.set_title(f"Monedas en celeste ({len(monedas)}) y dados en violeta ({len(dados)})")
-    ax.axis("off")
-    guardar_figura(fig, "p1_06_objetos.png")
 
-    # --- Tipo de moneda ---
+def clasificar_monedas(img_rgb, monedas):
     for obj in monedas:
         obj["tipo"] = tipo_de_moneda(obj["area"])
     print(f"\n[5] Tipo de moneda por área: 10 centavos < {AREA_10C_MAX} px <= 1 peso < {AREA_1P_MAX} px <= 50 centavos")
@@ -330,16 +397,11 @@ def main():
     guardar_figura(graficar_areas(monedas), "p1_07_areas_monedas.png")
 
     cantidades = {tipo: sum(obj["tipo"] == tipo for obj in monedas) for tipo in COLORES_TIPO}
-    fig, ax = plt.subplots(figsize=(10, 7))
-    ax.imshow(dibujar_monedas(img_rgb, monedas))
-    for tipo, cantidad in cantidades.items():
-        ax.plot([], [], color=color_mpl(tipo), linewidth=4, label=f"{tipo}: {cantidad}")
-    ax.legend(loc="lower left")
-    ax.set_title(f"Monedas clasificadas por tipo ({len(monedas)} en total)")
-    ax.axis("off")
-    guardar_figura(fig, "p1_08_monedas.png")
+    guardar_figura(graficar_monedas(img_rgb, monedas, cantidades), "p1_08_monedas.png")
+    return cantidades
 
-    # --- Valor de los dados ---
+
+def valor_de_dados(img_rgb, gris_suav, dados):
     print(f"\n[6] Dados: puntos = huecos de la cara con área >= {PUNTO_AREA_REL:.0%} del dado y rho > {RHO_TH}")
     for dado in dados:
         dado["analisis"] = contar_puntos(gris_suav, dado)
@@ -353,30 +415,28 @@ def main():
     print(f"  Cantidad de dados: {len(dados)}")
     guardar_figura(graficar_dados(img_rgb, dados), "p1_09_dados.png")
 
-    # --- Resultado final ---
+
+def mostrar_resultado(img_rgb, monedas, dados, cantidades):
     resumen_monedas = ", ".join(f"{cantidad} de {tipo}" for tipo, cantidad in cantidades.items())
     valores = [str(dado["analisis"]["valor"]) for dado in dados]
     resumen_dados = f"{len(dados)} dados, con valores {', '.join(valores)}"
     print("\n[7] Resultado")
     print(f"  Monedas: {resumen_monedas} ({len(monedas)} en total)")
     print(f"  Dados: {resumen_dados}")
+    titulo = f"Monedas: {resumen_monedas} ({len(monedas)} en total)\n{resumen_dados}"
+    guardar_figura(graficar_resultado(img_rgb, monedas, dados, titulo), "p1_10_resultado.png")
 
-    salida = dibujar_monedas(img_rgb, monedas)
-    for dado in dados:
-        cv2.drawContours(salida, [dado["contorno"]], -1, (255, 0, 255), 15)
-    fig, ax = plt.subplots(figsize=(12, 8.5))
-    ax.imshow(salida)
-    rotulos = {"10 centavos": "10 ctvs", "1 peso": "1 peso", "50 centavos": "50 ctvs"}
-    for obj in monedas:
-        ax.text(*obj["centro"], rotulos[obj["tipo"]], fontsize=9, ha="center", va="center",
-                bbox={"facecolor": "white", "alpha": 0.85, "pad": 2})
-    for dado in dados:
-        ax.text(*dado["centro"], f"Dado: {dado['analisis']['valor']}", fontsize=10, ha="center", va="center",
-                bbox={"facecolor": "white", "alpha": 0.85, "pad": 2})
-    ax.set_title(f"Monedas: {resumen_monedas} ({len(monedas)} en total)\n{resumen_dados}")
-    ax.axis("off")
-    guardar_figura(fig, "p1_10_resultado.png")
 
+def main():
+    OUTPUT_DIR.mkdir(exist_ok=True)
+    img_rgb, gris_suav = preprocesar(cargar_imagen(IMG_PATH))
+    mascara_claros = compensar_fondo(gris_suav)
+    mascara = armar_mascara(gris_suav, mascara_claros)
+    objetos = buscar_objetos(mascara)
+    monedas, dados = separar_monedas_y_dados(img_rgb, objetos)
+    cantidades = clasificar_monedas(img_rgb, monedas)
+    valor_de_dados(img_rgb, gris_suav, dados)
+    mostrar_resultado(img_rgb, monedas, dados, cantidades)
     plt.show()
 
 
